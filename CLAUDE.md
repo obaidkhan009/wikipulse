@@ -1,0 +1,24 @@
+# WikiPulse: notes for AI assistants
+
+Live dashboard for Wikipedia edits: a FastAPI back end reads the Wikimedia
+recent-change stream, keeps rolling stats, and pushes them over a WebSocket to
+a React + TypeScript dashboard. AI features: Pulse summary and vandalism flags
+(Gemini, with rule-based fallbacks). The full spec is in `docs/PLAN.md`.
+
+## Layout
+- `backend/app/`: FastAPI app (`main.py`), sources, normalisation, stats, broadcaster, `ai/`
+- `backend/tests/`: pytest; `tests/data/sample_events.jsonl` is the supplied recording
+- `frontend/src/`: Vite + React + TS; `hooks/useWikiPulse.ts` owns the WebSocket
+
+## Rules
+- All event text (titles, comments, users) is **untrusted**: render it as React text
+  only (never `dangerouslySetInnerHTML`), and pass it to the LLM only as delimited
+  data through `ai/safety.py`. The sample contains XSS and prompt-injection lines.
+- The back end is fully async: no blocking I/O (`requests`, `time.sleep`) in it.
+- Rolling windows use event time, through the injected clock, not `time.time()` directly.
+- Tests never call a real LLM or the live stream; use `NullClient`/mocks and replay data.
+- Never commit `.env` or API keys. `sample_events.jsonl` must stay byte-for-byte (CRLF).
+- Commit messages: Conventional Commits (`feat(backend): …`).
+
+## Commands
+(Filled in as each part is built.)
