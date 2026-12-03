@@ -1,0 +1,23 @@
+"""Settings, read from environment variables (or a .env file) with the WIKIPULSE_ prefix."""
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="WIKIPULSE_", env_file=".env", extra="ignore")
+
+    stream_url: str = "https://stream.wikimedia.org/v2/stream/recentchange"
+    # Wikimedia asks clients to send a descriptive User-Agent. Operators should add
+    # contact details here (for example a project URL) when running it for real.
+    user_agent: str = "WikiPulse/0.1 (live Wikipedia edits dashboard)"
+
+    # Reconnect backoff for the live stream, in seconds.
+    reconnect_min_s: float = 1.0
+    reconnect_max_s: float = 30.0
+    # Wikimedia sends keep-alive comments, so a long silence means the connection is stuck.
+    stream_read_timeout_s: float = 60.0
+
+    # Messages queued per browser before the oldest are dropped (slow clients).
+    client_queue_size: int = 1000
+
+    log_level: str = "INFO"

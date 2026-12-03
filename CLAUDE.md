@@ -21,4 +21,8 @@ a React + TypeScript dashboard. AI features: Pulse summary and vandalism flags
 - Commit messages: Conventional Commits (`feat(backend): …`).
 
 ## Commands
-(Filled in as each part is built.)
+Back end (from `backend/`):
+- Install: `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`
+- Run: `.venv/bin/uvicorn app.main:app --reload` (health at `http://localhost:8000/health`, WebSocket at `/ws`)
+- Test: `.venv/bin/python -m pytest -q`
+- Lint and format: `.venv/bin/ruff check . && .venv/bin/ruff format .`
