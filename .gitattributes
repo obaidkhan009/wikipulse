@@ -1,0 +1,8 @@
+# Normalise line endings so the project works the same on Windows and macOS
+* text=auto eol=lf
+*.bat text eol=crlf
+*.png binary
+*.jpg binary
+
+# Test data is kept byte-for-byte as supplied (it has CRLF line endings on purpose)
+backend/tests/data/*.jsonl -text
