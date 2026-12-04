@@ -1,0 +1,27 @@
+# docker compose up --build      -> dashboard at http://localhost:8080 (live Wikipedia stream)
+# WIKIPULSE_SOURCE=replay docker compose up --build   -> offline, replays the sample file
+#
+# AI is off unless backend/.env sets WIKIPULSE_LLM_PROVIDER=gemini and a key
+# (see backend/.env.example). Without it the dashboard uses its rule-based fallbacks.
+
+services:
+  backend:
+    build: ./backend
+    env_file:
+      - path: backend/.env
+        required: false
+    environment:
+      WIKIPULSE_SOURCE: ${WIKIPULSE_SOURCE:-live}
+      WIKIPULSE_REPLAY_SPEED: ${WIKIPULSE_REPLAY_SPEED:-1}
+    ports:
+      - "8000:8000" # optional: direct access to /health and /api
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped

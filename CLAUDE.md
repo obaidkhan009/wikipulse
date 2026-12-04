@@ -20,6 +20,11 @@ a React + TypeScript dashboard. AI features: Pulse summary and vandalism flags
 - Never commit `.env` or API keys. `sample_events.jsonl` must stay byte-for-byte (CRLF).
 - Commit messages: Conventional Commits (`feat(backend): …`).
 
+## Docker
+- `docker compose up --build` → dashboard at http://localhost:8080 (nginx proxies `/ws`, `/api`, `/health`)
+- `WIKIPULSE_SOURCE=replay docker compose up --build` → offline, replays the sample
+- AI settings come from `backend/.env` if present (optional)
+
 ## WebSocket protocol (`/ws`)
 - Server → browser: `snapshot` on connect and after each subscribe, then a `tick` every second
   (`stats`, new matching `edits` newest first, `status`); `error` for bad input.
