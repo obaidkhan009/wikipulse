@@ -23,6 +23,7 @@ from .broadcaster import Hub
 from .config import Settings
 from .models import Deduper, SkipEvent, parse_event
 from .sources import LiveSource, ReplaySource, SourceStatus
+from .stats import RollingStats, StatsFilter
 
 log = logging.getLogger("wikipulse")
 
@@ -55,7 +56,12 @@ class Counters:
 
 
 async def ingest(
-    source: Source, hub: Hub, counters: Counters, deduper: Deduper, clock: Clock
+    source: Source,
+    hub: Hub,
+    counters: Counters,
+    deduper: Deduper,
+    clock: Clock,
+    stats: RollingStats,
 ) -> None:
     """Read messages, clean them, drop repeats, and forward each edit to every browser.
 
@@ -78,6 +84,7 @@ async def ingest(
                     counters.duplicates += 1
                     continue
                 counters.repaired.update(edit.fixes)
+                stats.add(edit)
                 hub.broadcast(edit.to_dict())
                 counters.forwarded += 1
             return  # a finite source (used in tests) has ended
@@ -122,7 +129,9 @@ def create_app(
             )
         app.state.source = src
         app.state.started_at = time.time()
-        task = asyncio.create_task(ingest(src, app.state.hub, app.state.counters, Deduper(), clock))
+        task = asyncio.create_task(
+            ingest(src, app.state.hub, app.state.counters, Deduper(), clock, app.state.stats)
+        )
         try:
             yield
         finally:
@@ -137,6 +146,7 @@ def create_app(
     app.state.settings = settings
     app.state.hub = Hub(queue_size=settings.client_queue_size)
     app.state.counters = Counters()
+    app.state.stats = RollingStats()
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -156,6 +166,12 @@ def create_app(
             },
             "events": counters.as_dict(),
         }
+
+    @app.get("/api/stats")
+    async def stats(
+        wiki: str = "", include_bots: bool = False, articles_only: bool = True
+    ) -> dict[str, Any]:
+        return app.state.stats.snapshot(StatsFilter(wiki, include_bots, articles_only))
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:

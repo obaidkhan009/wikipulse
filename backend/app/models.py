@@ -23,6 +23,9 @@ MAX_FUTURE_S = 60
 MAX_COMMENT_LEN = 500
 
 COUNTED_TYPES = {"edit", "new"}  # what "an edit" means for stats (log/categorize are not)
+# Wikis whose main namespace holds data records or media, not readable articles.
+# Wikidata items are titled like "Q1192391", which means nothing on a trending list.
+NON_ARTICLE_WIKIS = {"wikidatawiki", "commonswiki"}
 
 # Hosts we will link to. Anything else (or a non-https URL) is not trusted as a link.
 TRUSTED_HOST_SUFFIXES = (
@@ -96,7 +99,13 @@ class Edit:
 
     @property
     def is_article(self) -> bool:
-        return self.namespace == 0 and bool(self.title) and not has_namespace_prefix(self.title)
+        """A readable article: main namespace, a real title, not a data or media wiki."""
+        return (
+            self.namespace == 0
+            and bool(self.title)
+            and self.wiki not in NON_ARTICLE_WIKIS
+            and not has_namespace_prefix(self.title)
+        )
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)

@@ -130,6 +130,11 @@ class TestSampleQuirks:
         assert edit.title.startswith("File:")
         assert edit.is_article is False
 
+    def test_wikidata_items_and_commons_files_are_not_articles(self):
+        assert normalize(base(wiki="wikidatawiki", title="Q42"), NOW).is_article is False
+        assert normalize(base(wiki="commonswiki", title="Sunset.jpg"), NOW).is_article is False
+        assert normalize(base(wiki="enwiki", title="Mars"), NOW).is_article is True
+
     def test_log_events_are_kept_but_not_counted(self):
         edit = edit_at(1)
         assert edit.type == "log"
