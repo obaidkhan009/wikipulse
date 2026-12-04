@@ -130,6 +130,13 @@ def test_whole_sample_file_is_processed():
         "key_from_rc_id": 1,
     }
     assert sum(p["count"] for p in snapshot["stats"]["series"]) == 1732
+    # Attacks are always decided by the rules. There are 5 attack lines, but lines
+    # 1064 and 1173 are the same event sent twice, so 4 unique edits are flagged, once each.
+    assert health["vandalism"]["rules_flagged"] == health["vandalism"]["attacks"] == 4
+    assert {f["reason"] for f in snapshot["flags"]} == {
+        "Edit summary tries to give instructions to an AI",
+        "Edit summary contains HTML or script code",
+    }
     assert snapshot["stats"]["top_pages"][0]["title"] == "Artificial intelligence"
 
 

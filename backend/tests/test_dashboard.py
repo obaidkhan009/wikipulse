@@ -77,3 +77,18 @@ def test_edit_matches():
     assert not edit_matches(edit(T0, wiki="dewiki"), f)
     assert not edit_matches(edit(T0, bot=True), f)
     assert not edit_matches(edit(T0, "Talk:X", namespace=1), f)
+
+
+async def test_flags_follow_the_wiki_filter_only():
+    hub, dash = make()
+    en_ws, de_ws = FakeWebSocket(), FakeWebSocket()
+    (await hub.connect(en_ws)).filter = StatsFilter(wiki="enwiki")  # bots hidden here
+    (await hub.connect(de_ws)).filter = StatsFilter(wiki="dewiki")
+    bot_edit = edit(T0, "Open-source software", bot=True)
+    dash.add_flag(bot_edit, {"key": bot_edit.key, "title": bot_edit.title})
+    dash.tick()
+    await settle()
+    assert [f["title"] for f in en_ws.sent[0]["flags"]] == ["Open-source software"]
+    assert de_ws.sent[0]["flags"] == []
+    assert [f["title"] for f in dash.snapshot(StatsFilter())["flags"]] == ["Open-source software"]
+    await hub.close_all()

@@ -15,6 +15,7 @@ import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from typing import Any, Literal, Protocol
 
 import httpx
@@ -22,6 +23,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from .ai.llm import build_llm
+from .ai.vandalism import VandalismDetector
 from .broadcaster import Client, Hub
 from .config import Settings
 from .dashboard import Dashboard
@@ -65,6 +67,7 @@ async def ingest(
     counters: Counters,
     deduper: Deduper,
     clock: Clock,
+    detector: VandalismDetector,
 ) -> None:
     """Read messages, clean them, drop repeats, and hand each edit to the dashboard.
 
@@ -88,6 +91,7 @@ async def ingest(
                     continue
                 counters.repaired.update(edit.fixes)
                 dashboard.add(edit)
+                detector.check(edit)
                 counters.forwarded += 1
             return  # a finite source (used in tests) has ended
         except asyncio.CancelledError:
@@ -176,8 +180,11 @@ def create_app(
         app.state.started_at = time.time()
         dashboard: Dashboard = app.state.dashboard
         tasks = [
-            asyncio.create_task(ingest(src, dashboard, app.state.counters, Deduper(), clock)),
+            asyncio.create_task(
+                ingest(src, dashboard, app.state.counters, Deduper(), clock, app.state.detector)
+            ),
             asyncio.create_task(run_ticker(dashboard, settings.tick_interval_s)),
+            asyncio.create_task(app.state.detector.run()),
         ]
         try:
             yield
@@ -217,6 +224,7 @@ def create_app(
 
     app.state.llm = build_llm(settings, is_watched=lambda: app.state.hub.client_count > 0)
     app.state.dashboard = Dashboard(RollingStats(), app.state.hub, stream_status)
+    app.state.detector = VandalismDetector(app.state.llm, app.state.dashboard.add_flag)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -236,6 +244,10 @@ def create_app(
             },
             "events": counters.as_dict(),
             "llm": app.state.llm.status(),
+            "vandalism": {
+                **asdict(app.state.detector.counters),
+                "queued": app.state.detector.queued,
+            },
         }
 
     @app.get("/api/snapshot")

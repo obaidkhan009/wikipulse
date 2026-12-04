@@ -19,8 +19,15 @@ from .stats import RollingStats, StatsFilter
 RECENT_EDITS = 500  # kept for snapshots, so a new or re-filtered browser isn't empty
 SNAPSHOT_EDITS = 50
 TICK_EDITS = 50  # at most this many new edits per tick; the feed can't show more anyway
+RECENT_FLAGS = 50
 
 StatusFn = Callable[[], dict[str, Any]]
+
+
+def flag_matches(edit: Edit, f: StatsFilter) -> bool:
+    """Flags follow the wiki filter only: a warning shouldn't be hidden by the bot or
+    article toggles (an attack can come from a bot account)."""
+    return not f.wiki or edit.wiki == f.wiki
 
 
 def edit_matches(edit: Edit, f: StatsFilter) -> bool:
@@ -39,6 +46,8 @@ class Dashboard:
         # (edit, its JSON-ready dict), newest last; the dict is built once per edit.
         self._recent: deque[tuple[Edit, dict[str, Any]]] = deque(maxlen=RECENT_EDITS)
         self._pending: deque[tuple[Edit, dict[str, Any]]] = deque(maxlen=RECENT_EDITS)
+        self._flags: deque[tuple[Edit, dict[str, Any]]] = deque(maxlen=RECENT_FLAGS)
+        self._pending_flags: deque[tuple[Edit, dict[str, Any]]] = deque(maxlen=RECENT_FLAGS)
         self.ticks = 0
 
     def add(self, edit: Edit) -> None:
@@ -47,11 +56,16 @@ class Dashboard:
         self._recent.append(item)
         self._pending.append(item)
 
-    def _matching(self, items, f: StatsFilter, limit: int) -> list[dict[str, Any]]:
+    def add_flag(self, edit: Edit, flag: dict[str, Any]) -> None:
+        """Called by the vandalism detector, possibly seconds after the edit itself."""
+        self._flags.append((edit, flag))
+        self._pending_flags.append((edit, flag))
+
+    def _matching(self, items, f: StatsFilter, limit: int, match=edit_matches) -> list[dict]:
         """Newest first, at most `limit`."""
         out = []
         for edit, data in reversed(items):
-            if edit_matches(edit, f):
+            if match(edit, f):
                 out.append(data)
                 if len(out) == limit:
                     break
@@ -62,6 +76,7 @@ class Dashboard:
             "type": "snapshot",
             "stats": self.stats.snapshot(f),
             "edits": self._matching(self._recent, f, SNAPSHOT_EDITS),
+            "flags": self._matching(self._flags, f, RECENT_FLAGS, flag_matches),
             "status": self._status(),
         }
 
@@ -71,6 +86,8 @@ class Dashboard:
         self.stats.evict()  # even when no events arrive, old data must expire
         pending = list(self._pending)
         self._pending.clear()
+        pending_flags = list(self._pending_flags)
+        self._pending_flags.clear()
         clients = self._hub.clients
         if not clients:
             return 0
@@ -85,6 +102,7 @@ class Dashboard:
                     "type": "tick",
                     "stats": by_filter[f],
                     "edits": self._matching(pending, f, TICK_EDITS),
+                    "flags": self._matching(pending_flags, f, RECENT_FLAGS, flag_matches),
                     "status": status,
                 }
             )
