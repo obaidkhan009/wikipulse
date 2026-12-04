@@ -33,3 +33,8 @@ Back end (from `backend/`):
 - Settings: environment variables with the `WIKIPULSE_` prefix, see `app/config.py`
 - Test: `.venv/bin/python -m pytest -q`
 - Lint and format: `.venv/bin/ruff check . && .venv/bin/ruff format .`
+
+Front end (from `frontend/`, with the back end running on port 8000):
+- Install: `npm install`
+- Run: `npm run dev`, then open http://localhost:5173 (Vite proxies `/ws`, `/api`, `/health`)
+- Test: `npm test` · Type-check: `npm run typecheck` · Lint: `npm run lint` · Build: `npm run build`
