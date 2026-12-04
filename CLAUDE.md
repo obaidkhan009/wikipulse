@@ -20,10 +20,15 @@ a React + TypeScript dashboard. AI features: Pulse summary and vandalism flags
 - Never commit `.env` or API keys. `sample_events.jsonl` must stay byte-for-byte (CRLF).
 - Commit messages: Conventional Commits (`feat(backend): …`).
 
+## WebSocket protocol (`/ws`)
+- Server → browser: `snapshot` on connect and after each subscribe, then a `tick` every second
+  (`stats`, new matching `edits` newest first, `status`); `error` for bad input.
+- Browser → server: `{"type": "subscribe", "wiki": "", "include_bots": false, "articles_only": true}`
+
 ## Commands
 Back end (from `backend/`):
 - Install: `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`
-- Run: `.venv/bin/uvicorn app.main:app --reload` (health at `http://localhost:8000/health`, WebSocket at `/ws`)
+- Run: `.venv/bin/uvicorn app.main:app --reload` (health at `http://localhost:8000/health`, snapshot at `/api/snapshot`, WebSocket at `/ws`)
 - Run offline (replays the sample): `WIKIPULSE_SOURCE=replay WIKIPULSE_REPLAY_SPEED=5 .venv/bin/uvicorn app.main:app`
 - Settings: environment variables with the `WIKIPULSE_` prefix, see `app/config.py`
 - Test: `.venv/bin/python -m pytest -q`

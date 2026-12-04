@@ -1,4 +1,5 @@
-"""WikiPulse back end: reads the Wikimedia recent-change stream and forwards edits to browsers.
+"""WikiPulse back end: reads the Wikimedia recent-change stream, keeps rolling stats, and
+sends each browser a snapshot on connect and an update every second over a WebSocket.
 
 Run (from the backend/ folder):
     pip install -e ".[dev]"
@@ -14,13 +15,15 @@ import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
-from .broadcaster import Hub
+from .broadcaster import Client, Hub
 from .config import Settings
+from .dashboard import Dashboard
 from .models import Deduper, SkipEvent, parse_event
 from .sources import LiveSource, ReplaySource, SourceStatus
 from .stats import RollingStats, StatsFilter
@@ -57,13 +60,12 @@ class Counters:
 
 async def ingest(
     source: Source,
-    hub: Hub,
+    dashboard: Dashboard,
     counters: Counters,
     deduper: Deduper,
     clock: Clock,
-    stats: RollingStats,
 ) -> None:
-    """Read messages, clean them, drop repeats, and forward each edit to every browser.
+    """Read messages, clean them, drop repeats, and hand each edit to the dashboard.
 
     Bad payloads are logged and counted (the starter hid every error with a bare
     `except: pass`). If the source itself fails unexpectedly, wait and start again,
@@ -84,8 +86,7 @@ async def ingest(
                     counters.duplicates += 1
                     continue
                 counters.repaired.update(edit.fixes)
-                stats.add(edit)
-                hub.broadcast(edit.to_dict())
+                dashboard.add(edit)
                 counters.forwarded += 1
             return  # a finite source (used in tests) has ended
         except asyncio.CancelledError:
@@ -93,6 +94,49 @@ async def ingest(
         except Exception:
             log.exception("Ingest loop crashed; restarting in 5s")
             await asyncio.sleep(5)
+
+
+async def run_ticker(dashboard: Dashboard, interval: float) -> None:
+    """Send every browser its update, once per `interval` seconds."""
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            dashboard.tick()
+        except Exception:
+            log.exception("Tick failed")  # keep ticking; one bad tick shouldn't stop updates
+
+
+MAX_MESSAGE_CHARS = 1000  # a subscribe message is well under 200 characters
+
+
+class Subscribe(BaseModel):
+    """The only message a browser sends: which data it wants to see."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["subscribe"]
+    wiki: str = Field(default="", max_length=64, pattern=r"^[a-z0-9_]*$")
+    include_bots: StrictBool = False
+    articles_only: StrictBool = True
+
+
+def handle_message(
+    text: str, client: Client, dashboard: Dashboard, max_per_s: int, now: float
+) -> dict[str, Any]:
+    """Reply to one browser message: a fresh snapshot, or an error. Never raises."""
+    try:
+        message = Subscribe.model_validate_json(text)
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(map(str, e['loc'])) or 'message'}: {e['msg']}" for e in exc.errors()[:3]
+        )
+        return {"type": "error", "message": f"Invalid message: {problems}"[:300]}
+    client.subscribe_times = [t for t in client.subscribe_times if now - t < 1.0]
+    if len(client.subscribe_times) >= max_per_s:
+        return {"type": "error", "message": "Too many subscribe messages; slow down."}
+    client.subscribe_times.append(now)
+    client.filter = StatsFilter(message.wiki, message.include_bots, message.articles_only)
+    return dashboard.snapshot(client.filter)
 
 
 def create_app(
@@ -129,24 +173,42 @@ def create_app(
             )
         app.state.source = src
         app.state.started_at = time.time()
-        task = asyncio.create_task(
-            ingest(src, app.state.hub, app.state.counters, Deduper(), clock, app.state.stats)
-        )
+        dashboard: Dashboard = app.state.dashboard
+        tasks = [
+            asyncio.create_task(ingest(src, dashboard, app.state.counters, Deduper(), clock)),
+            asyncio.create_task(run_ticker(dashboard, settings.tick_interval_s)),
+        ]
         try:
             yield
         finally:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
             await app.state.hub.close_all()
             if http_client is not None:
                 await http_client.aclose()
 
     app = FastAPI(title="WikiPulse", lifespan=lifespan)
     app.state.settings = settings
-    app.state.hub = Hub(queue_size=settings.client_queue_size)
+    app.state.hub = Hub(queue_size=settings.client_queue_size, max_clients=settings.max_clients)
     app.state.counters = Counters()
-    app.state.stats = RollingStats()
+
+    def stream_status() -> dict[str, Any]:
+        """Short status for every browser message: is data flowing, and from where."""
+        src = getattr(app.state, "source", None)  # set once the app has started
+        if src is None:
+            return {"source": settings.source, "connected": False, "last_event_age_s": None}
+        status: SourceStatus = src.status
+        last = status.last_message_at
+        return {
+            "source": status.extra.get("mode", settings.source),
+            "connected": status.connected,
+            "last_event_age_s": round(time.time() - last, 1) if last else None,
+        }
+
+    app.state.dashboard = Dashboard(RollingStats(), app.state.hub, stream_status)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -167,19 +229,34 @@ def create_app(
             "events": counters.as_dict(),
         }
 
-    @app.get("/api/stats")
-    async def stats(
+    @app.get("/api/snapshot")
+    async def snapshot(
         wiki: str = "", include_bots: bool = False, articles_only: bool = True
     ) -> dict[str, Any]:
-        return app.state.stats.snapshot(StatsFilter(wiki, include_bots, articles_only))
+        """The same snapshot a browser gets over the WebSocket (handy for debugging)."""
+        return app.state.dashboard.snapshot(StatsFilter(wiki, include_bots, articles_only))
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:
         hub: Hub = app.state.hub
+        dashboard: Dashboard = app.state.dashboard
         client = await hub.connect(ws)
+        if client is None:
+            return  # server full; the connection was refused
+        client.offer(dashboard.snapshot(client.filter))
         try:
             while True:
-                await ws.receive_text()
+                message = await ws.receive()
+                if message["type"] == "websocket.disconnect":
+                    break
+                text = message.get("text")
+                if text is None or len(text) > MAX_MESSAGE_CHARS:
+                    client.offer({"type": "error", "message": "Send a short JSON text message."})
+                    continue
+                reply = handle_message(
+                    text, client, dashboard, settings.max_subscribes_per_s, time.monotonic()
+                )
+                client.offer(reply)
         except WebSocketDisconnect:
             pass
         finally:

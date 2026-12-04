@@ -14,6 +14,8 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from .stats import StatsFilter
+
 log = logging.getLogger(__name__)
 
 
@@ -23,6 +25,8 @@ class Client:
         self.queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=queue_size)
         self.dropped = 0
         self.task: asyncio.Task[None] | None = None
+        self.filter = StatsFilter()  # what this browser wants to see
+        self.subscribe_times: list[float] = []  # for rate limiting
 
     def offer(self, message: Any) -> None:
         """Queue a message without waiting; if full, drop the oldest one."""
@@ -34,15 +38,25 @@ class Client:
 
 
 class Hub:
-    def __init__(self, queue_size: int = 1000) -> None:
+    def __init__(self, queue_size: int = 1000, max_clients: int = 100) -> None:
         self._queue_size = queue_size
+        self._max_clients = max_clients
         self._clients: set[Client] = set()
 
     @property
     def client_count(self) -> int:
         return len(self._clients)
 
-    async def connect(self, ws: WebSocket) -> Client:
+    @property
+    def clients(self) -> list[Client]:
+        return list(self._clients)
+
+    async def connect(self, ws: WebSocket) -> Client | None:
+        """Accept a browser, or refuse it (returns None) when the server is full."""
+        if len(self._clients) >= self._max_clients:
+            await ws.close(code=1013)  # "try again later"
+            log.warning("Refused a client: %d already connected", len(self._clients))
+            return None
         await ws.accept()
         client = Client(ws, self._queue_size)
         client.task = asyncio.create_task(self._send_loop(client))

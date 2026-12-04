@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     stream_read_timeout_s: float = 60.0
 
     # Messages queued per browser before the oldest are dropped (slow clients).
-    client_queue_size: int = 1000
+    client_queue_size: int = 100
+    max_clients: int = 100
+    tick_interval_s: float = 1.0  # how often browsers get an update
+    max_subscribes_per_s: int = 10
 
     log_level: str = "INFO"
