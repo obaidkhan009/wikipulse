@@ -1,10 +1,21 @@
 """Settings, read from environment variables (or a .env file) with the WIKIPULSE_ prefix."""
 
+from pathlib import Path
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+SAMPLE_FILE = Path(__file__).resolve().parent.parent / "tests" / "data" / "sample_events.jsonl"
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="WIKIPULSE_", env_file=".env", extra="ignore")
+
+    # "live" reads Wikimedia; "replay" plays a recorded file (offline demo, backup, tests).
+    source: Literal["live", "replay"] = "live"
+    replay_file: Path = SAMPLE_FILE
+    replay_speed: float = 1.0  # 1 = real time, 5 = five times faster, 0 = no waiting
+    replay_loop: bool = True
 
     stream_url: str = "https://stream.wikimedia.org/v2/stream/recentchange"
     # Wikimedia asks clients to send a descriptive User-Agent. Operators should add

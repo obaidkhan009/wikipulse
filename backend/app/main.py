@@ -22,7 +22,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from .broadcaster import Hub
 from .config import Settings
 from .models import Deduper, SkipEvent, parse_event
-from .sources import LiveSource, SourceStatus
+from .sources import LiveSource, ReplaySource, SourceStatus
 
 log = logging.getLogger("wikipulse")
 
@@ -103,7 +103,14 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         http_client: httpx.AsyncClient | None = None
         src = source
-        if src is None:
+        if src is None and settings.source == "replay":
+            src = ReplaySource(
+                settings.replay_file,
+                speed=settings.replay_speed,
+                loop=settings.replay_loop,
+                clock=clock,
+            )
+        elif src is None:
             timeout = httpx.Timeout(10.0, read=settings.stream_read_timeout_s)
             http_client = httpx.AsyncClient(timeout=timeout, follow_redirects=True)
             src = LiveSource(
@@ -145,6 +152,7 @@ def create_app(
                 "reconnects": status.reconnects,
                 "last_message_age_s": round(time.time() - last, 1) if last else None,
                 "last_error": status.last_error,
+                **status.extra,
             },
             "events": counters.as_dict(),
         }

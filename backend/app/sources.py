@@ -1,4 +1,6 @@
-"""Event sources: the live Wikimedia Server-Sent Events (SSE) stream.
+"""Event sources: the live Wikimedia Server-Sent Events (SSE) stream, and a replay of a
+recorded JSONL file. Both yield raw payload strings, so the rest of the app can't tell
+them apart.
 
 The starter used the blocking `requests` library inside an async function, which froze
 the whole server while it waited for data. This module uses `httpx`'s async streaming
@@ -8,12 +10,18 @@ instead, and reconnects with exponential backoff when the stream drops.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 import httpx
+
+from .models import MS_THRESHOLD
 
 log = logging.getLogger(__name__)
 
@@ -106,7 +114,7 @@ class LiveSource:
         self._max_backoff = max_backoff
         self._sleep = sleep
         self.last_event_id: str | None = None
-        self.status = SourceStatus()
+        self.status = SourceStatus(extra={"mode": "live"})
 
     def _headers(self) -> dict[str, str]:
         headers = {"User-Agent": self._user_agent, "Accept": "text/event-stream"}
@@ -151,3 +159,118 @@ class LiveSource:
             log.info("Reconnecting in %.1fs", backoff)
             await self._sleep(backoff)
             backoff = min(backoff * 2, self._max_backoff)
+
+
+class ReplaySource:
+    """Plays a recorded JSONL file as if it were the live stream.
+
+    - Events are spaced out by their original timestamps, `speed` times faster
+      (speed 0 means "as fast as possible", for tests).
+    - Each event's timestamps are moved to "now", otherwise the rolling windows (which
+      use event time) would treat the whole recording as old news.
+    - On every loop after the first, dedupe keys get a loop number, otherwise the
+      second loop would be thrown away as duplicates. Repeats *within* a loop (the
+      sample has 30 on purpose) keep their key, so they are still caught.
+    - Lines that aren't valid JSON objects are passed through unchanged, so the normal
+      cleaning code deals with them exactly as it would on the live stream.
+    """
+
+    LOOP_ID_OFFSET = 10**12  # added to rc ids per loop, for events with no meta.id
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        speed: float = 1.0,
+        loop: bool = True,
+        clock: Callable[[], float] = time.time,
+        sleep: Sleep = asyncio.sleep,
+    ) -> None:
+        self._path = path
+        self._speed = speed
+        self._loop = loop
+        self._clock = clock
+        self._sleep = sleep
+        self.status = SourceStatus(extra={"mode": "replay", "file": path.name, "loops": 0})
+
+    async def messages(self) -> AsyncIterator[str]:
+        text = await asyncio.to_thread(self._path.read_text, encoding="utf-8")
+        lines = text.splitlines()
+        times = [t for t in (_event_seconds(_decode(line)) for line in lines) if t is not None]
+        base = min(times) if times else 0.0
+        scale = 1 / self._speed if self._speed > 0 else 1.0
+        loop_no = 0
+        while True:
+            start = self._clock()
+            self.status.connected = True
+            self.status.connects += 1
+            log.info("Replaying %s (loop %d, speed %sx)", self._path.name, loop_no + 1, self._speed)
+            for line in lines:
+                raw = _decode(line)
+                if raw is None:
+                    yield line  # let the normal cleaning code reject it
+                    self._count()
+                    continue
+                seconds = _event_seconds(raw)
+                if seconds is not None:
+                    target = start + (seconds - base) * scale
+                    if self._speed > 0:
+                        delay = target - self._clock()
+                        if delay > 0:
+                            await self._sleep(delay)
+                    _move_time(raw, target)
+                if loop_no:
+                    _tag_loop(raw, loop_no, self.LOOP_ID_OFFSET)
+                yield json.dumps(raw, ensure_ascii=False)
+                self._count()
+            loop_no += 1
+            self.status.extra["loops"] = loop_no
+            if not self._loop:
+                self.status.connected = False
+                return
+
+    def _count(self) -> None:
+        self.status.messages += 1
+        self.status.last_message_at = self._clock()
+
+
+def _decode(line: str) -> dict[str, Any] | None:
+    try:
+        raw = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _event_seconds(raw: dict[str, Any] | None) -> float | None:
+    """The event's time in seconds, from `timestamp` (seconds or ms) or `meta.dt`."""
+    if raw is None:
+        return None
+    ts = raw.get("timestamp")
+    if isinstance(ts, int | float) and not isinstance(ts, bool) and ts > 0:
+        return ts / 1000 if ts > MS_THRESHOLD else float(ts)
+    meta = raw.get("meta")
+    if isinstance(meta, dict) and isinstance(meta.get("dt"), str):
+        try:
+            return datetime.fromisoformat(meta["dt"].replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _move_time(raw: dict[str, Any], target: float) -> None:
+    """Set the event's times to `target`, keeping each field's original format."""
+    ts = raw.get("timestamp")
+    if isinstance(ts, int | float) and not isinstance(ts, bool) and ts > 0:
+        raw["timestamp"] = int(target * 1000) if ts > MS_THRESHOLD else int(target)
+    meta = raw.get("meta")
+    if isinstance(meta, dict) and isinstance(meta.get("dt"), str):
+        meta["dt"] = datetime.fromtimestamp(int(target), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _tag_loop(raw: dict[str, Any], loop_no: int, id_offset: int) -> None:
+    meta = raw.get("meta")
+    if isinstance(meta, dict) and isinstance(meta.get("id"), str) and meta["id"]:
+        meta["id"] = f"{meta['id']}#loop{loop_no}"
+    elif isinstance(raw.get("id"), int):
+        raw["id"] += loop_no * id_offset
