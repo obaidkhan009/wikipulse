@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections import Counter
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any, Protocol
 
@@ -21,6 +21,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
 from .broadcaster import Hub
 from .config import Settings
+from .models import Deduper, SkipEvent, parse_event
 from .sources import LiveSource, SourceStatus
 
 log = logging.getLogger("wikipulse")
@@ -32,15 +33,31 @@ class Source(Protocol):
     def messages(self) -> AsyncIterator[str]: ...
 
 
+Clock = Callable[[], float]
+
+
 class Counters:
     def __init__(self) -> None:
         self.received = 0
         self.forwarded = 0
-        self.malformed = 0
+        self.duplicates = 0
+        self.skipped: Counter[str] = Counter()  # reason -> count
+        self.repaired: Counter[str] = Counter()  # fix applied -> count
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "received": self.received,
+            "forwarded": self.forwarded,
+            "duplicates": self.duplicates,
+            "skipped": dict(self.skipped),
+            "repaired": dict(self.repaired),
+        }
 
 
-async def ingest(source: Source, hub: Hub, counters: Counters) -> None:
-    """Read messages from the source and forward each valid JSON event to every browser.
+async def ingest(
+    source: Source, hub: Hub, counters: Counters, deduper: Deduper, clock: Clock
+) -> None:
+    """Read messages, clean them, drop repeats, and forward each edit to every browser.
 
     Bad payloads are logged and counted (the starter hid every error with a bare
     `except: pass`). If the source itself fails unexpectedly, wait and start again,
@@ -51,15 +68,17 @@ async def ingest(source: Source, hub: Hub, counters: Counters) -> None:
             async for payload in source.messages():
                 counters.received += 1
                 try:
-                    event = json.loads(payload)
-                except json.JSONDecodeError as exc:
-                    counters.malformed += 1
-                    log.warning("Skipping malformed event (%s): %.120s", exc, payload)
+                    edit = parse_event(payload, clock())
+                except SkipEvent as skip:
+                    counters.skipped[skip.reason] += 1
+                    if skip.reason != "canary":
+                        log.warning("Skipping event (%s): %.120s", skip.reason, payload)
                     continue
-                if not isinstance(event, dict):
-                    counters.malformed += 1
+                if deduper.seen(edit.key):
+                    counters.duplicates += 1
                     continue
-                hub.broadcast(event)
+                counters.repaired.update(edit.fixes)
+                hub.broadcast(edit.to_dict())
                 counters.forwarded += 1
             return  # a finite source (used in tests) has ended
         except asyncio.CancelledError:
@@ -69,7 +88,11 @@ async def ingest(source: Source, hub: Hub, counters: Counters) -> None:
             await asyncio.sleep(5)
 
 
-def create_app(settings: Settings | None = None, source: Source | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    source: Source | None = None,
+    clock: Clock = time.time,
+) -> FastAPI:
     settings = settings or Settings()
     logging.basicConfig(
         level=settings.log_level.upper(),
@@ -92,7 +115,7 @@ def create_app(settings: Settings | None = None, source: Source | None = None) -
             )
         app.state.source = src
         app.state.started_at = time.time()
-        task = asyncio.create_task(ingest(src, app.state.hub, app.state.counters))
+        task = asyncio.create_task(ingest(src, app.state.hub, app.state.counters, Deduper(), clock))
         try:
             yield
         finally:
@@ -123,11 +146,7 @@ def create_app(settings: Settings | None = None, source: Source | None = None) -
                 "last_message_age_s": round(time.time() - last, 1) if last else None,
                 "last_error": status.last_error,
             },
-            "events": {
-                "received": counters.received,
-                "forwarded": counters.forwarded,
-                "malformed": counters.malformed,
-            },
+            "events": counters.as_dict(),
         }
 
     @app.websocket("/ws")

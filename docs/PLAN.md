@@ -170,7 +170,7 @@ All counts and line numbers below were checked against the file.
 | Non-ASCII text (`café`, `Inteligencia artificial`) | Kept as UTF-8; tests check it |
 | Prompt-injection and XSS comments (5: lines 171, 1064, 1173, 1209, 1730) | Kept as data; see §4.8 and §5.3 |
 
-**Expected totals after cleaning** (test oracle): 1,999 parsed, 1,969 after dedupe = 1,495 `edit` + 239 `new` + 158 `log` + 77 `categorize`. Top page over the whole file: *Artificial intelligence* (enwiki) with 178 edit/new events.
+**Expected totals after cleaning** (test oracle): 1,999 parsed, 1,969 after dedupe = 1,495 `edit` + 239 `new` + 158 `log` + 77 `categorize`. Top page over the whole file: *Artificial intelligence* (enwiki) with 179 edit/new events (including line 986, whose missing `wiki` is derived as `enwiki`).
 
 Normalized `Edit` fields: `key, id, type, wiki, title, title_url, user, user_kind (registered|anonymous|temporary|bot), namespace, comment, timestamp, minor, length_old, length_new, delta`.
 

@@ -76,5 +76,5 @@ class Hub:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # any send failure means the socket is gone
-            log.info("Dropping client after send error: %s", exc)
+            log.info("Dropping client after send error: %s", type(exc).__name__)
             self._clients.discard(client)
