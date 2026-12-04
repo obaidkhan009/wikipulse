@@ -7,6 +7,18 @@ Live AI dashboard for Wikipedia edits. Take-home for Geeks Ltd (Full-Stack Softw
 - **Submission:** a private GitHub repo with real commit history (made public or shared at submission)
 - **LLM:** Google Gemini (free tier), swappable, with rule-based fallbacks
 
+> **Written before coding.** Changes made after testing are marked *Changed after testing* or
+> *Found on the live stream* where they happened. Other differences between this plan and the
+> final build (the README and the code are authoritative):
+> - The `subscribe` filter field is `articles_only`, not `content_only`.
+> - React 19 (not 18); lint with `oxlint` (the current Vite template), not `eslint`.
+> - The front-end panels live in `components/Panels.tsx` and `Sparkline.tsx`, not one file each.
+> - The front end was built and committed in one go, not as commits 10–12: splitting it afterwards
+>   would have invented a history where the middle commits didn't build.
+> - Python versions are pinned in `backend/requirements.lock` (added when a new
+>   `opentelemetry-api` release broke CI), not `requirements.txt`.
+> - The optional Playwright end-to-end test (X2) wasn't built; it's under "With more time" in the README.
+
 ---
 
 ## 1. Requirements checklist
