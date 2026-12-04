@@ -96,7 +96,7 @@ class TestTemplate:
         assert "steady" in template_summary(ctx_with([page("Mars")], now=102, before=100))
         text = template_summary(ctx_with([page("Mars", 1)], now=5, before=10, flagged=1))
         assert text == (
-            "Most edited in the last 5 minutes: Mars (1 edits on enwiki). "
+            "Most edited in the last 5 minutes: Mars (1 edit on enwiki). "
             "Overall activity is down 50% on 10 minutes ago. "
             "1 edit was flagged as possible vandalism."
         )

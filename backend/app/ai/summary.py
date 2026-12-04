@@ -96,7 +96,8 @@ def template_summary(ctx: dict[str, Any]) -> str:
     if not top:
         return "No human edits to articles in the last 5 minutes yet. Waiting for activity."
     first = top[0]
-    leaders = [f"{first['title']} ({first['edits']} edits on {first['wiki']})"]
+    plural = "edit" if first["edits"] == 1 else "edits"
+    leaders = [f"{first['title']} ({first['edits']} {plural} on {first['wiki']})"]
     leaders += [f"{p['title']} ({p['edits']})" for p in top[1:3]]
     sentences = [f"Most edited in the last 5 minutes: {_list(leaders)}."]
     rising = [p["title"] for p in top if p["rising"]][:3]
