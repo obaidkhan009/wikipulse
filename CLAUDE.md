@@ -27,7 +27,7 @@ a React + TypeScript dashboard. AI features: Pulse summary and vandalism flags
 
 ## Commands
 Back end (from `backend/`):
-- Install: `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`
+- Install: `python -m venv .venv && .venv/bin/pip install -c requirements.lock -e ".[dev]"`
 - Run: `.venv/bin/uvicorn app.main:app --reload` (health at `http://localhost:8000/health`, snapshot at `/api/snapshot`, WebSocket at `/ws`)
 - Run offline (replays the sample): `WIKIPULSE_SOURCE=replay WIKIPULSE_REPLAY_SPEED=5 .venv/bin/uvicorn app.main:app`
 - Settings: environment variables with the `WIKIPULSE_` prefix, see `app/config.py`

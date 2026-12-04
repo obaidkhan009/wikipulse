@@ -28,9 +28,10 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: backend/pyproject.toml
+          cache-dependency-path: backend/requirements.lock
       - name: Install
-        run: pip install -e ".[dev]"
+        # The lock file pins every package to the versions tested locally.
+        run: pip install -c requirements.lock -e ".[dev]"
       - name: Lint
         run: |
           ruff check .
