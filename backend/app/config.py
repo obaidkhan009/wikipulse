@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SAMPLE_FILE = Path(__file__).resolve().parent.parent / "tests" / "data" / "sample_events.jsonl"
@@ -33,5 +34,14 @@ class Settings(BaseSettings):
     max_clients: int = 100
     tick_interval_s: float = 1.0  # how often browsers get an update
     max_subscribes_per_s: int = 10
+
+    # AI. "none" (the default) means rules only; set "gemini" and a key to use Gemini.
+    llm_provider: Literal["gemini", "none"] = "none"
+    gemini_api_key: SecretStr | None = None  # SecretStr: never printed in logs or errors
+    gemini_model: str = "gemini-3.5-flash-lite"
+    llm_timeout_s: float = 20.0  # calls run in the background, so a slow answer is fine
+    # One shared budget for every AI feature. Keep below your free-tier limits.
+    llm_max_calls_per_min: int = 8
+    llm_max_calls_per_day: int = 200
 
     log_level: str = "INFO"

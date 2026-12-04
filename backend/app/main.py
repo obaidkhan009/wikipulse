@@ -21,6 +21,7 @@ import httpx
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
+from .ai.llm import build_llm
 from .broadcaster import Client, Hub
 from .config import Settings
 from .dashboard import Dashboard
@@ -199,15 +200,22 @@ def create_app(
         """Short status for every browser message: is data flowing, and from where."""
         src = getattr(app.state, "source", None)  # set once the app has started
         if src is None:
-            return {"source": settings.source, "connected": False, "last_event_age_s": None}
+            return {
+                "source": settings.source,
+                "connected": False,
+                "last_event_age_s": None,
+                "llm": "rules",
+            }
         status: SourceStatus = src.status
         last = status.last_message_at
         return {
             "source": status.extra.get("mode", settings.source),
             "connected": status.connected,
             "last_event_age_s": round(time.time() - last, 1) if last else None,
+            "llm": app.state.llm.client.name if app.state.llm.enabled else "rules",
         }
 
+    app.state.llm = build_llm(settings, is_watched=lambda: app.state.hub.client_count > 0)
     app.state.dashboard = Dashboard(RollingStats(), app.state.hub, stream_status)
 
     @app.get("/health")
@@ -227,6 +235,7 @@ def create_app(
                 **status.extra,
             },
             "events": counters.as_dict(),
+            "llm": app.state.llm.status(),
         }
 
     @app.get("/api/snapshot")
