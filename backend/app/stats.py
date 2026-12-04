@@ -120,6 +120,10 @@ class RollingStats:
                     pages[(key[0], key[1])] += n
         return pages
 
+    def edits_between(self, start: int, end: int, f: StatsFilter) -> int:
+        """Matching edits with start < time <= end."""
+        return self._count(start, end, f)[0]
+
     def edits_per_minute(self, f: StatsFilter) -> int:
         return self._count(self.now - EPM_WINDOW_S, self.now, f)[0]
 

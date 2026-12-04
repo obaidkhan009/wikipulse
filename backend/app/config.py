@@ -39,9 +39,16 @@ class Settings(BaseSettings):
     llm_provider: Literal["gemini", "none"] = "none"
     gemini_api_key: SecretStr | None = None  # SecretStr: never printed in logs or errors
     gemini_model: str = "gemini-3.5-flash-lite"
+    # Tried in order when the main model is overloaded (503/5xx or a timeout).
+    # (gemini-2.5-flash-lite is still listed but answered 404 when tested.)
+    gemini_backup_models: list[str] = ["gemini-3.1-flash-lite"]
     llm_timeout_s: float = 20.0  # calls run in the background, so a slow answer is fine
     # One shared budget for every AI feature. Keep below your free-tier limits.
     llm_max_calls_per_min: int = 8
     llm_max_calls_per_day: int = 200
+    # Pulse summary timing, in seconds.
+    summary_interval_s: float = 60
+    summary_first_after_s: float = 10
+    summary_min_refresh_s: float = 20
 
     log_level: str = "INFO"

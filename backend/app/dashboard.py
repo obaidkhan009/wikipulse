@@ -48,6 +48,7 @@ class Dashboard:
         self._pending: deque[tuple[Edit, dict[str, Any]]] = deque(maxlen=RECENT_EDITS)
         self._flags: deque[tuple[Edit, dict[str, Any]]] = deque(maxlen=RECENT_FLAGS)
         self._pending_flags: deque[tuple[Edit, dict[str, Any]]] = deque(maxlen=RECENT_FLAGS)
+        self.summary: dict[str, Any] | None = None
         self.ticks = 0
 
     def add(self, edit: Edit) -> None:
@@ -60,6 +61,18 @@ class Dashboard:
         """Called by the vandalism detector, possibly seconds after the edit itself."""
         self._flags.append((edit, flag))
         self._pending_flags.append((edit, flag))
+
+    def recent_edits(self) -> list[Edit]:
+        return [edit for edit, _ in self._recent]
+
+    def flag_count(self) -> int:
+        return len(self._flags)
+
+    def set_summary(self, summary: dict[str, Any]) -> None:
+        """A new Pulse summary: kept for snapshots and sent to every browser now."""
+        self.summary = summary
+        for client in self._hub.clients:
+            client.offer(summary)
 
     def _matching(self, items, f: StatsFilter, limit: int, match=edit_matches) -> list[dict]:
         """Newest first, at most `limit`."""
@@ -77,6 +90,7 @@ class Dashboard:
             "stats": self.stats.snapshot(f),
             "edits": self._matching(self._recent, f, SNAPSHOT_EDITS),
             "flags": self._matching(self._flags, f, RECENT_FLAGS, flag_matches),
+            "summary": self.summary,
             "status": self._status(),
         }
 

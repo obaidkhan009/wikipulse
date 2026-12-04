@@ -12,7 +12,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -20,9 +20,11 @@ from typing import Any, Literal, Protocol
 
 import httpx
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from .ai.llm import build_llm
+from .ai.summary import PulseSummarizer, TooSoon
 from .ai.vandalism import VandalismDetector
 from .broadcaster import Client, Hub
 from .config import Settings
@@ -99,6 +101,33 @@ async def ingest(
         except Exception:
             log.exception("Ingest loop crashed; restarting in 5s")
             await asyncio.sleep(5)
+
+
+class LoopMonitor:
+    """Measures how late the event loop wakes up. Anything that blocks it (a slow sync
+    call) delays every browser's updates, so /health reports the worst recent delay."""
+
+    def __init__(self, interval: float = 0.5, window: int = 120) -> None:
+        self._interval = interval
+        self._lags: deque[float] = deque(maxlen=window)  # about the last minute
+        self.worst_ever_ms = 0.0
+
+    async def run(self) -> None:
+        while True:
+            start = time.monotonic()
+            await asyncio.sleep(self._interval)
+            lag_ms = max(0.0, (time.monotonic() - start - self._interval) * 1000)
+            self._lags.append(lag_ms)
+            if lag_ms > self.worst_ever_ms:
+                self.worst_ever_ms = lag_ms
+            if lag_ms > 1000:
+                log.warning("Event loop was blocked for %.0f ms", lag_ms)
+
+    def status(self) -> dict[str, float]:
+        return {
+            "worst_last_minute_ms": round(max(self._lags, default=0.0), 1),
+            "worst_ever_ms": round(self.worst_ever_ms, 1),
+        }
 
 
 async def run_ticker(dashboard: Dashboard, interval: float) -> None:
@@ -185,6 +214,8 @@ def create_app(
             ),
             asyncio.create_task(run_ticker(dashboard, settings.tick_interval_s)),
             asyncio.create_task(app.state.detector.run()),
+            asyncio.create_task(app.state.summarizer.run()),
+            asyncio.create_task(app.state.loop_monitor.run()),
         ]
         try:
             yield
@@ -202,6 +233,7 @@ def create_app(
     app.state.settings = settings
     app.state.hub = Hub(queue_size=settings.client_queue_size, max_clients=settings.max_clients)
     app.state.counters = Counters()
+    app.state.loop_monitor = LoopMonitor()
 
     def stream_status() -> dict[str, Any]:
         """Short status for every browser message: is data flowing, and from where."""
@@ -225,6 +257,17 @@ def create_app(
     app.state.llm = build_llm(settings, is_watched=lambda: app.state.hub.client_count > 0)
     app.state.dashboard = Dashboard(RollingStats(), app.state.hub, stream_status)
     app.state.detector = VandalismDetector(app.state.llm, app.state.dashboard.add_flag)
+    dash: Dashboard = app.state.dashboard
+    app.state.summarizer = PulseSummarizer(
+        dash.stats,
+        app.state.llm,
+        dash.recent_edits,
+        dash.flag_count,
+        dash.set_summary,
+        interval_s=settings.summary_interval_s,
+        first_after_s=settings.summary_first_after_s,
+        min_refresh_s=settings.summary_min_refresh_s,
+    )
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -248,6 +291,8 @@ def create_app(
                 **asdict(app.state.detector.counters),
                 "queued": app.state.detector.queued,
             },
+            "summary": app.state.summarizer.counts,
+            "event_loop_lag": app.state.loop_monitor.status(),
         }
 
     @app.get("/api/snapshot")
@@ -256,6 +301,19 @@ def create_app(
     ) -> dict[str, Any]:
         """The same snapshot a browser gets over the WebSocket (handy for debugging)."""
         return app.state.dashboard.snapshot(StatsFilter(wiki, include_bots, articles_only))
+
+    @app.post("/api/summary/refresh", response_model=None)
+    async def refresh_summary() -> dict[str, Any] | JSONResponse:
+        """Rebuild the Pulse summary now (at most every 20s; it may cost an AI call)."""
+        try:
+            return await app.state.summarizer.refresh()
+        except TooSoon as exc:
+            wait = max(1, round(exc.retry_after_s))
+            return JSONResponse(
+                {"type": "error", "message": f"Refreshed recently; try again in {wait}s."},
+                status_code=429,
+                headers={"Retry-After": str(wait)},
+            )
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:

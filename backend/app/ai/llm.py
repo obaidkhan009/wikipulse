@@ -60,19 +60,49 @@ def _retry_after(details: Any, default: float = 60.0) -> float:
     return float(match.group(1)) if match else default
 
 
+class _Overloaded(LLMUnavailable):
+    """The model is busy or slow (5xx, timeout): another model may still answer."""
+
+
 class GeminiClient:
+    """Gemini, with an optional backup model for when the main one is overloaded.
+
+    Gemini answers 503 "UNAVAILABLE" when a model is busy; this happened in two of our
+    first live runs. A different model has separate capacity, so on 5xx or a timeout
+    the next model in the list is tried once. Other errors are not retried.
+    """
+
     name = "gemini"
 
-    def __init__(self, api_key: str, model: str, timeout_s: float = 20.0, sdk: Any = None) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        timeout_s: float = 20.0,
+        sdk: Any = None,
+        backup_models: list[str] | tuple[str, ...] = (),
+    ) -> None:
         if sdk is None:  # imported here so tests and key-less runs don't need the SDK set up
             from google import genai
 
             sdk = genai.Client(api_key=api_key)
         self._sdk = sdk
         self.model = model
+        self._models = [model, *(m for m in backup_models if m and m != model)]
         self._timeout_s = timeout_s
+        self.last_model: str | None = None  # the model that answered last
 
     async def generate_json(self, system: str, prompt: str) -> Any:
+        for i, model in enumerate(self._models):
+            try:
+                return await self._generate(model, system, prompt)
+            except _Overloaded:
+                if i == len(self._models) - 1:
+                    raise
+                log.info("Gemini model %s overloaded; trying %s", model, self._models[i + 1])
+        raise LLMUnavailable("no model configured")  # unreachable with at least one model
+
+    async def _generate(self, model: str, system: str, prompt: str) -> Any:
         from google.genai import errors, types
 
         config = types.GenerateContentConfig(
@@ -83,19 +113,21 @@ class GeminiClient:
         )
         try:
             response = await asyncio.wait_for(
-                self._sdk.aio.models.generate_content(
-                    model=self.model, contents=prompt, config=config
-                ),
+                self._sdk.aio.models.generate_content(model=model, contents=prompt, config=config),
                 timeout=self._timeout_s,
             )
         except TimeoutError as exc:
-            raise LLMUnavailable(f"timed out after {self._timeout_s:.0f}s") from exc
+            raise _Overloaded(f"{model} timed out after {self._timeout_s:.0f}s") from exc
         except errors.APIError as exc:
             if exc.code == 429:
                 raise RateLimited(_retry_after(exc.details)) from exc
-            raise LLMUnavailable(f"Gemini error {exc.code} {exc.status or ''}".strip()) from exc
+            message = f"Gemini error {exc.code} {exc.status or ''}".strip() + f" ({model})"
+            if exc.code and exc.code >= 500:
+                raise _Overloaded(message) from exc
+            raise LLMUnavailable(message) from exc
         except Exception as exc:  # network errors and anything unexpected
             raise LLMUnavailable(f"{type(exc).__name__}") from exc
+        self.last_model = model
 
         text = getattr(response, "text", None)
         if not text:
@@ -206,7 +238,12 @@ def build_llm(settings: Any, is_watched: Callable[[], bool]) -> BudgetedLLM:
     client: LLMClient = NullClient()
     key = settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else ""
     if settings.llm_provider == "gemini" and key:
-        client = GeminiClient(key, settings.gemini_model, settings.llm_timeout_s)
+        client = GeminiClient(
+            key,
+            settings.gemini_model,
+            settings.llm_timeout_s,
+            backup_models=settings.gemini_backup_models,
+        )
     elif settings.llm_provider == "gemini":
         log.warning("WIKIPULSE_LLM_PROVIDER=gemini but no WIKIPULSE_GEMINI_API_KEY; rules only")
     budget = Budget(settings.llm_max_calls_per_min, settings.llm_max_calls_per_day)

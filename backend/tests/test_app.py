@@ -145,3 +145,15 @@ def test_client_count_drops_after_disconnect():
         with client.websocket_connect("/ws"):
             assert client.get("/health").json()["clients"] == 1
         wait_for(client, lambda h: h["clients"] == 0)
+
+
+async def test_loop_monitor_notices_a_blocked_event_loop():
+    from app.main import LoopMonitor
+
+    monitor = LoopMonitor(interval=0.01)
+    task = asyncio.create_task(monitor.run())
+    await asyncio.sleep(0.03)
+    time.sleep(0.2)  # noqa: ASYNC251 (blocks the loop on purpose, like a slow sync call)
+    await asyncio.sleep(0.03)
+    task.cancel()
+    assert monitor.status()["worst_ever_ms"] >= 150

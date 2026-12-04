@@ -106,6 +106,40 @@ class TestGeminiClient:
         with pytest.raises(LLMUnavailable, match="timed out"):
             await client.generate_json("s", "p")
 
+    async def test_overloaded_model_falls_back_to_the_backup_model(self):
+        overloaded = errors.ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE"}})
+        sdk = FakeSDK()
+        replies = {"main": overloaded, "backup": '{"ok": true}'}
+
+        async def generate(model, contents, config):
+            sdk.calls.append(model)
+            reply = replies[model]
+            if isinstance(reply, Exception):
+                raise reply
+            return SimpleNamespace(text=reply)
+
+        sdk.aio.models.generate_content = generate
+        client = GeminiClient("key", "main", sdk=sdk, backup_models=["backup"])
+        assert await client.generate_json("s", "p") == {"ok": True}
+        assert sdk.calls == ["main", "backup"]
+        assert client.last_model == "backup"
+
+    async def test_backup_is_not_tried_for_client_errors(self):
+        bad_request = errors.ClientError(400, {"error": {"code": 400, "status": "INVALID"}})
+        sdk = FakeSDK(bad_request)
+        client = GeminiClient("key", "main", sdk=sdk, backup_models=["backup"])
+        with pytest.raises(LLMUnavailable, match="400"):
+            await client.generate_json("s", "p")
+        assert [c["model"] for c in sdk.calls] == ["main"]
+
+    async def test_when_every_model_is_overloaded_it_is_unavailable(self):
+        overloaded = errors.ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE"}})
+        sdk = FakeSDK(overloaded)
+        client = GeminiClient("key", "main", sdk=sdk, backup_models=["backup"])
+        with pytest.raises(LLMUnavailable, match="503"):
+            await client.generate_json("s", "p")
+        assert [c["model"] for c in sdk.calls] == ["main", "backup"]
+
     async def test_429_becomes_rate_limited_with_the_requested_delay(self):
         body = {
             "error": {

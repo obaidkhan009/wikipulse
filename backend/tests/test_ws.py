@@ -164,3 +164,25 @@ def test_api_snapshot_has_the_same_shape_as_the_websocket_snapshot():
         api_snapshot = client.get("/api/snapshot").json()
     assert api_snapshot.keys() == ws_snapshot.keys()
     assert api_snapshot["stats"].keys() == ws_snapshot["stats"].keys()
+
+
+def test_summary_is_sent_to_browsers_and_included_in_snapshots():
+    with (
+        make_client([event(1, "Mars"), event(2, "Mars")], summary_first_after_s=0.05) as client,
+        client.websocket_connect("/ws") as ws,
+    ):
+        ws.receive_json()
+        summary = next_of(ws, "summary")
+        snapshot = client.get("/api/snapshot").json()
+    assert summary["source"] == "rules"  # tests never use a real LLM
+    assert "Mars" in summary["text"]
+    assert snapshot["summary"]["text"] == summary["text"]
+
+
+def test_summary_refresh_endpoint_is_rate_limited():
+    with make_client([event(1)], summary_first_after_s=3600) as client:
+        first = client.post("/api/summary/refresh")
+        second = client.post("/api/summary/refresh")
+    assert first.status_code == 200 and first.json()["type"] == "summary"
+    assert second.status_code == 429
+    assert 1 <= int(second.headers["Retry-After"]) <= 20
