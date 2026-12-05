@@ -1,7 +1,7 @@
 # Exact versions the back end was tested with. Install with:
 #   pip install -c requirements.lock -e ".[dev]"
 # Regenerate after changing dependencies: pip freeze --exclude-editable > requirements.lock
-# (opentelemetry-api 1.46.0 broke FastAPI's telemetry on 2026-12-05, which is why this exists.)
+# (Added after opentelemetry-api 1.46.0 broke FastAPI's telemetry in CI.)
 annotated-doc==0.0.7
 annotated-types==0.8.0
 anyio==4.16.0

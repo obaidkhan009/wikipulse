@@ -92,7 +92,7 @@ The full spec, written before coding, is in [`docs/PLAN.md`](docs/PLAN.md).
 | **AI is optional at every step** | No key, over budget, a 503 or a bad answer all fall back to rules or a template, and the UI labels each result **AI** or **Rules**. |
 | **One AI budget, used only while someone is watching** | Per-minute and per-day caps shared by both features, no calls when no browser is open, and a pause when Google returns 429. A dashboard left open all day can't use up the free quota before a demo. |
 | **Backup Gemini model** | The main model (`gemini-3.5-flash-lite`) returned 503 "UNAVAILABLE" in several live runs; on 5xx or a timeout `gemini-3.1-flash-lite` is tried once. |
-| **Locked Python dependencies** | CI failed when `opentelemetry-api` 1.46.0 (released during the project) broke FastAPI's telemetry. `requirements.lock` pins every package to the tested versions, in CI and Docker. |
+| **Locked Python dependencies** | CI failed when a newer `opentelemetry-api` (1.46.0) broke FastAPI's telemetry. `requirements.lock` pins every package to the tested versions, in CI and Docker. |
 | **Replay mode** | Offline development, deterministic tests, and a backup if the Wikimedia stream is down during a demo. Timestamps are moved to "now" and each loop gets its own dedupe keys, otherwise a second loop would be dropped as duplicates. |
 
 ## Assumptions
